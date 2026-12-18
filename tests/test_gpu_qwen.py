@@ -21,8 +21,13 @@ pytestmark = pytest.mark.skipif(os.environ.get("VOICECALL_GPU_TEST") != "1", rea
 
 @pytest.fixture(scope="module")
 def engine():
+    from server.engines.qwen import prepare_rocm_env
+
+    prepare_rocm_env()  # torch が HIP を初期化する前に (WSL2 の ROCm 用)
     torch = pytest.importorskip("torch")
     pytest.importorskip("qwen_tts")
+    if os.environ.get("VOICECALL_ALLOW_CPU") != "1":
+        assert torch.cuda.is_available(), "GPU が見つかりません (CPU で測るなら VOICECALL_ALLOW_CPU=1)"
     print(f"\ntorch={torch.__version__} cuda={torch.version.cuda} hip={getattr(torch.version, 'hip', None)} "
           f"available={torch.cuda.is_available()}")
     if torch.cuda.is_available():
@@ -33,6 +38,7 @@ def engine():
 
     t0 = time.monotonic()
     eng = QwenEngine(model_id=os.environ.get("VOICECALL_MODEL", "Qwen/Qwen3-TTS-12Hz-0.6B-Base"),
+                     device="cpu" if os.environ.get("VOICECALL_ALLOW_CPU") == "1" and not torch.cuda.is_available() else None,
                      revision=os.environ.get("VOICECALL_REVISION") or None)
     print(f"model load: {time.monotonic() - t0:.1f}s device={eng.device} dtype={eng.dtype_name}")
     yield eng

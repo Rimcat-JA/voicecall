@@ -261,18 +261,29 @@ Windows の GUI・VB-CABLE・Discord はそのまま使い、推論サーバー�
 
 ### 6.1 準備 (利用者が行う。アプリはドライバーや OS の設定を変更しない)
 
-1. Windows に「Adrenalin Edition for WSL2」の対応版を入れる (上の表を参照)。
+1. Windows に「AMD Software: Adrenalin Edition for WSL2」の対応版を入れる (上の表を参照)。
 2. WSL2 と Ubuntu 24.04 を入れる (PowerShell を管理者として実行)。
    ```powershell
    wsl --install -d Ubuntu-24.04
    ```
-3. Ubuntu の中で、AMD の WSL 手順に従って ROCm 7.2.1 (WSL 用) を入れる。
+3. Ubuntu の中でリポジトリを取得し、ROCm 7.2.1 と librocdxg 1.2.2 を入れる (`sudo` のパスワードを聞かれる)。
+   ```sh
+   git clone https://github.com/Rimcat-JA/voicecall.git ~/voicecall
+   bash ~/voicecall/scripts/wsl_rocm_setup.sh
+   ```
+   スクリプトの内容: 基本パッケージ → `amdgpu-install 7.2.1.70201` (`--usecase=rocm --no-dkms`) →
+   [librocdxg](https://github.com/ROCm/librocdxg) 1.2.2 → `render`・`video` グループへの追加。
+4. PowerShell で `wsl --shutdown` を実行してから Ubuntu を開き直し、GPU が見えることを確認する。
+   ```sh
+   /opt/rocm/bin/rocminfo | grep -E "Marketing Name|gfx"     # AMD Radeon RX 9070 XT / gfx1201 が出れば成功
+   ```
+
+**確認済み (2026-12-19)**: Windows 11、ドライバー 32.0.32031.5009、Ubuntu 24.04.5 (WSL カーネル 6.18)、ROCm 7.2.1、
+librocdxg 1.2.2 で、`rocminfo` に gfx1201 が表示され、PyTorch から GPU を使えた。
 
 ### 6.2 推論サーバーの環境 (Ubuntu の中)
 
 ```sh
-sudo apt update && sudo apt install -y python3.12-venv git
-git clone https://github.com/Rimcat-JA/voicecall.git ~/voicecall
 cd ~/voicecall
 python3.12 -m venv .venv-server && . .venv-server/bin/activate
 pip install --upgrade pip wheel

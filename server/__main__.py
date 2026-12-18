@@ -115,6 +115,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--device", default="auto", help="auto / cuda:0 / cpu")
     p.add_argument("--dtype", default="auto", choices=["auto", "bfloat16", "float16", "float32"])
     p.add_argument("--attn", default=None, help="attn_implementation (例: sdpa, eager, flash_attention_2)")
+    p.add_argument("--miopen", action="store_true", help="ROCm で畳み込みに MIOpen を使う (既定は使わない。比較用)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--token-file", default=None)
@@ -143,7 +144,8 @@ def main(argv: list[str] | None = None) -> None:
 
     opts = {"delay_s": args.fake_delay}
     if args.engine == "qwen":
-        opts.update(device=args.device, dtype=args.dtype, attn_implementation=args.attn, revision=args.revision)
+        opts.update(device=args.device, dtype=args.dtype, attn_implementation=args.attn, revision=args.revision,
+                    use_miopen=args.miopen)
         if args.model:
             opts["model_id"] = args.model
     engine = create_engine(args.engine, **opts)
