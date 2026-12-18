@@ -14,7 +14,8 @@ VoiceCall の入力欄 ─(合成音声)→ CABLE Input (再生デバイス)
 優先順位は **誤送信の防止 → 会話のテンポ → 声質**。マイク入力、相手の録音、文字起こし、LLM による返答生成、
 入力途中の自動送信、追加学習は行わない。
 
-> **状態**: モック (fake エンジン) による結合試験まで完了。**GPU 実機、Qwen3-TTS 実モデル、VB-CABLE と Discord を通した実通話は未確認** (末尾の「実機試験チェック欄」を参照)。
+> **状態**: モック (fake エンジン) による結合試験と、RX 9070 XT (ROCm / WSL2) での Qwen3-TTS の合成・ベンチマークまで確認済み。
+> **VB-CABLE と Discord を通した実通話、NVIDIA (CUDA) 環境は未確認** (末尾の「実機試験チェック欄」を参照)。
 > 速度・声質・互換性は実測するまで保証しない。
 
 ---
@@ -334,7 +335,7 @@ VOICECALL_TEST_TRANSCRIPT="$(cat /mnt/c/Users/<ユーザー名>/Downloads/voicec
 - attention は標準の `sdpa` から試し、問題があれば `--attn eager` を試す。CUDA 専用の拡張 (FlashAttention など) は使わない。
 - Windows から `127.0.0.1:8765` に届かない場合は、WSL のネットワークを mirrored モードにする
   (`%USERPROFILE%\.wslconfig` の `[wsl2]` に `networkingMode=mirrored` を書き、`wsl --shutdown`)。
-  **WSL2 からの localhost 転送は実機で未確認**。
+  WSL2 の既定 (NAT) モードで、Windows から `127.0.0.1:8765` に接続できることを確認した (2026-12-19)。
 - 別の選択肢として、AMD の対応表では **Windows ネイティブ** でも RX 9070 XT と PyTorch 2.9 (ROCm 7.2.1、Python 3.12) に対応している
   ([Windows の対応表](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/windows/windows_compatibility.html))。
   WSL2 で問題が出た場合に試せる (未確認)。
@@ -387,11 +388,26 @@ Start-Process -NoNewWindow .\.venv-server\Scripts\python -ArgumentList "-m","ser
 | 停止 (ローカル abort) | < 1 ms | 100 ms |
 | 音切れ | 0 回 | — |
 
-**実機**: 未測定。結果は次の表に記録する。
+**実機**: 結果は次の表に記録する。
 
 | 日付 | 機器 / GPU | モデル / revision | 接続 | 出力開始 中央値 / p95 | RTF | 相槌 | 停止 | 音切れ | 最大 VRAM |
 |---|---|---|---|---|---|---|---|---|---|
+| 2026-12-19 | Ryzen 7 9800X3D + RX 9070 XT (16 GB)、ROCm 7.2.1、WSL2 | 0.6B-Base / `5d83992` (bf16、MIOpen なし) | Windows クライアント → WSL2 (localhost) | 2070 / 3134 ms | 0.96 | 38 ms ※ | < 1 ms (ローカル abort) | 0 | 3.1 GB |
 | | | | | | | | | | |
+
+※ 相槌は `--runs 3` で計測した値。そのほかは `--runs 10 --warmup 3`、メモリ出力 (実時間駆動)、参照音声は本人の 12 秒の録音。
+
+**RX 9070 XT (WSL2) で分かったこと**
+
+- 文ごとの出力開始の中央値は、「うん、聞こえてるよ」1.38 秒、「明日は大学があるよ」1.59 秒、「午後3時に川崎駅で会おう」2.38 秒、
+  「そのPRはあとで確認するね」2.44 秒、「ちょっと待って、今調べてみるね」2.44 秒。
+- **目標 (中央値 1 秒 / p95 2 秒) は未達**。遅れのほぼすべては推論時間 (RTF ≈ 1.0) で、転送と再生待ちは数十 ms。
+  qwen-tts 0.1.1 は文全体を生成してから返すため、出力開始までの時間は音声の長さにほぼ比例する。
+- 短い返事は登録済みの相槌 (F1〜F5) なら 40 ms 前後で出せる。
+- 初回は ROCm がカーネルをコンパイルするため数分かかる (`~/.cache/comgr` にキャッシュされ、2 回目以降は不要)。
+- MIOpen を使うと 1 文 52 秒かかった (生成長が変わるたびに畳み込みカーネルの探索が走る)。サーバーは ROCm では MIOpen を無効にする。
+- モデルの読み込みは約 10 秒、声の登録は 1.5〜2 秒。
+- 速くするための候補 (M3): 逐次生成に対応したエンジン、`torch.compile`、先頭区間を短く切る、1.7B と 0.6B の比較。
 
 目標を達成できなかった場合は、先頭区間の長さ、推論時間 (サーバーログの `first_frame_ms`・`gen_s`)、
 転送時間 (先頭 PCM − サーバーの first_frame_ms)、再生待ち (出力開始 − 先頭 PCM) に分けて記録する。
@@ -411,7 +427,7 @@ Start-Process -NoNewWindow .\.venv-server\Scripts\python -ArgumentList "-m","ser
 - [ ] サーバーを止める・SSH を切ると全停止し、「試聴のみ」に戻る。再接続後は再登録が必要になる
 - [ ] Qwen で「聞こえますか？」を試聴し、その後で通話テストに送る
 - [ ] 登録済みの相槌が Discord の自動入力感度で頭切れしない
-- [ ] ベンチマークを実行し、上の表に記録する (ローカル CUDA / Vast / ROCm)
+- [x] ベンチマークを実行し、上の表に記録する (ROCm / WSL2。ローカル CUDA と Vast は未実施)
 - [ ] `server.log` (`%APPDATA%\VoiceCall\server.log`) と設定ファイルに本文・書き起こし・トークンが含まれない
 
 ---
@@ -454,11 +470,12 @@ Start-Process -NoNewWindow .\.venv-server\Scripts\python -ArgumentList "-m","ser
 | Python | 3.12.10 (Windows 11) | 全試験 |
 | PySide6 / sounddevice / numpy | 6.12.1 / 0.5.6 / 2.5.5 | 全試験、実機での機器列挙 (PortAudio: MME / DirectSound / WASAPI / WDM-KS) |
 | FastAPI / uvicorn / websockets / scipy / pydantic | 0.168.3 / 0.58.0 / 17.4 / 1.18.1 / 2.14.4 | 全試験 |
-| qwen-tts | 0.1.1 | API (`from_pretrained`・`create_voice_clone_prompt`・`generate_voice_clone`) をソースで確認しただけ。**実行は未確認** |
+| qwen-tts | 0.1.1 | WSL2 + ROCm で声の登録と合成を確認 (Windows ネイティブと CUDA は未確認) |
 | transformers / accelerate | 4.57.3 / 1.12.0 (qwen-tts の固定に従う) | 依存関係の解決だけ |
 | numpy / scipy (ROCm 用の固定) | 1.26.4 / 1.17.1 | fake を使った試験 (Windows。GPU は未確認) |
-| torch | 未導入 | 未確認 |
-| モデル | Qwen/Qwen3-TTS-12Hz-0.6B-Base | revision 未記録 (§3.1 の手順で記録する) |
+| torch (ROCm) | 2.9.1+rocm7.2.1 (torchaudio 2.9.0、triton 3.5.1) | WSL2 + RX 9070 XT で推論とベンチマークまで確認 |
+| ROCm / librocdxg | 7.2.1 / 1.2.2 (Ubuntu 24.04.5、WSL カーネル 6.18) | `rocminfo` で gfx1201 を認識 |
+| モデル | Qwen/Qwen3-TTS-12Hz-0.6B-Base | revision `5d83992436eae1d760afd27aff78a71d676296fc` で確認 |
 
 ## トラブルシューティング
 

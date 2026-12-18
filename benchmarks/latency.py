@@ -149,15 +149,21 @@ def main(argv=None):
         rows.append((phrase, ms))
 
     # 登録済み相槌 (メモリから再生) と停止
-    r.ctl.preview_aizuchi(0)
+    res = r.ctl.preview_aizuchi(0)
+    if not res.ok:
+        sys.exit(f"相槌の試聴に失敗: {res.reason}")
     r.until(r.idle)
-    r.ctl.commit_aizuchi(0)
+    if not r.ctl.commit_aizuchi(0):
+        sys.exit(f"相槌の登録に失敗: {r.ctl.last_error}")
     az = []
     for _ in range(args.runs):
         n = len(r.ctl.metrics)
-        r.ctl.trigger_aizuchi(0)
-        r.until(lambda: r.idle() and len(r.ctl.metrics) > n)
-        az.append(r.ctl.metrics[-1].first_audible_ms)
+        res = r.ctl.trigger_aizuchi(0)
+        if not res.ok:
+            sys.exit(f"相槌の再生に失敗: {res.reason}")
+        r.until(lambda: r.idle() and any(m.kind == "aizuchi" for m in r.ctl.metrics[n:]))
+        az.append(next(m.first_audible_ms for m in r.ctl.metrics[n:] if m.kind == "aizuchi"))
+    print("相槌の各回 (ms):", [round(x) for x in az])
     stop_local, stop_ack = [], []
     for _ in range(args.runs):
         r.ctl.submit(LONG)

@@ -21,3 +21,5 @@ transcript*.txt
 bench*.json
 *.log
 config.json
+wheels/
+*.whl
