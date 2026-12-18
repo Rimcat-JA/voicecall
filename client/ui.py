@@ -135,7 +135,7 @@ class ModeBanner(QLabel):
 
 class MainWindow(QMainWindow):
     def __init__(self, cfg: AppConfig, player: Player, *, remote: bool, remote_token: str | None, audio_error: str = "",
-                 wsl: bool = False):
+                 wsl: bool = False, auto_voice: tuple[bytes, str] | None = None):
         super().__init__()
         self.cfg = cfg
         self.player = player
@@ -147,6 +147,9 @@ class MainWindow(QMainWindow):
         self.launcher: LocalServer | None = None
         self._starting_until = 0.0
         self._audio_error = audio_error
+        # 起動時に指定された参照音声 (メモリ上のみ)。接続するたびに登録する。
+        # 貸出先で処理されるリモート接続では、画面での確認を経ずに送らない
+        self._auto_voice = auto_voice if not (remote and not wsl) else None
         self.ctl = SessionController(_NullTransport(), player, remote=self.processing_remote)
         self.ctl.home_mode = OutputMode.CALL if cfg.start_in_call else OutputMode.PREVIEW
         for i, t in enumerate(cfg.aizuchi):
@@ -361,6 +364,14 @@ class MainWindow(QMainWindow):
     # --- 更新 ---------------------------------------------------------------
     def _tick(self) -> None:
         self.ctl.tick()
+        if (self._auto_voice and self.ctl.conn_state == "connected" and self.ctl.hello is not None
+                and self.ctl.hello.engine != "fake" and (self.ctl.voice is None or self.ctl.is_test_voice)
+                and not self.ctl.registering):
+            try:
+                self.ctl.register(*self._auto_voice)
+            except (InvalidWav, RuntimeError) as e:
+                self._auto_voice = None
+                self._show_error(f"声の自動登録に失敗しました: {e}")
         if self._starting_until and self.launcher is not None and self.launcher.exit_code() is not None:
             self._starting_until = 0.0
             self._show_error(f"サーバーが終了しました (コード {self.launcher.exit_code()})。ポートの使用状況と "
@@ -737,6 +748,8 @@ def run(argv: list[str] | None = None) -> int:
     p.add_argument("--local", action="store_true", help="ローカルでサーバーを起動する")
     p.add_argument("--engine", choices=["fake", "qwen"], help="ローカル起動するエンジン")
     p.add_argument("--token-file", help="リモート接続用トークンのファイル")
+    p.add_argument("--voice", help="接続するたびに登録する参照音声の WAV (ローカル・WSL2 のみ)")
+    p.add_argument("--transcript-file", help="--voice の書き起こし (UTF-8 テキスト)")
     args, qt_args = p.parse_known_args(argv)
 
     cfg = AppConfig.load()
@@ -762,8 +775,13 @@ def run(argv: list[str] | None = None) -> int:
         backend = MemoryBackend(devices=[])
         audio_error = f"音声出力を初期化できません (PortAudio): {e}. README のトラブルシューティングを参照してください"
     player = Player(backend)
+    auto_voice = None
+    if args.voice:
+        if not args.transcript_file:
+            p.error("--voice には --transcript-file が必要です")
+        auto_voice = (Path(args.voice).read_bytes(), Path(args.transcript_file).read_text(encoding="utf-8"))
     win = MainWindow(cfg, player, remote=cfg.connection == "remote", remote_token=token, audio_error=audio_error,
-                     wsl=cfg.connection == "wsl")
+                     wsl=cfg.connection == "wsl", auto_voice=auto_voice)
     win.show()
     win.start_connection()  # 接続するだけ。自動発話はしない
     return app.exec()

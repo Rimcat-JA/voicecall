@@ -210,3 +210,28 @@ def test_wsl_mode_is_local_processing(qapp, live_server, token, tmp_path, monkey
     assert win.launcher is None, "WSL2 では子プロセスを起動しない"
     win.close()
     _wait(qapp, lambda: live_server.app.state.voicecall.active_session is None)
+
+
+def test_auto_voice_registers_on_connect(qapp, live_server, token, tmp_path, monkeypatch):
+    from tests.conftest import make_wav
+
+    monkeypatch.setenv("VOICECALL_CONFIG_DIR", str(tmp_path / "cfg"))
+    # fake は試験用 voice を持つので自動登録しない。実エンジンに見せかけて確かめる
+    live_server.engine.name = "qwen-sim"
+    cfg = AppConfig(url=live_server.url, connection="wsl", preview_device=HP.to_dict(), call_device=CABLE.to_dict())
+    win = MainWindow(cfg, Player(MemoryBackend()), remote=False, remote_token=token, wsl=True,
+                     auto_voice=(make_wav(4.0), "今日はいい天気ですね。"))
+    win.start_connection()
+    _wait(qapp, lambda: win.ctl.voice is not None and not win.ctl.is_test_voice)
+    win.close()
+    _wait(qapp, lambda: live_server.app.state.voicecall.active_session is None)
+
+
+def test_auto_voice_not_sent_for_remote(qapp, live_server, token, tmp_path, monkeypatch):
+    from tests.conftest import make_wav
+
+    monkeypatch.setenv("VOICECALL_CONFIG_DIR", str(tmp_path / "cfg"))
+    cfg = AppConfig(url=live_server.url, connection="remote")
+    win = MainWindow(cfg, Player(MemoryBackend()), remote=True, remote_token=token, auto_voice=(make_wav(4.0), "t"))
+    assert win._auto_voice is None, "リモートでは画面での確認なしに参照音声を送らない"
+    win.close()
