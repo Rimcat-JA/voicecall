@@ -234,3 +234,12 @@ def test_nonfinite_rejected():
 def test_odd_rate():
     pcm = to_pcm16_48k(np.zeros(22050, np.float32), 22050)
     assert abs(len(pcm) // 2 - 48000) <= 1
+
+
+def test_qwen_length_limit_is_generous_but_bounded():
+    from server.engines.qwen import CODEC_FPS, max_frames_for
+
+    for text, natural_s in [("うん", 0.4), ("聞こえますか？", 1.2), ("あ" * 60, 9.0), ("あ" * 200, 30.0)]:
+        cap_s = max_frames_for(text) / CODEC_FPS
+        assert cap_s >= natural_s * 1.5  # ゆっくり話しても切れない
+    assert max_frames_for("聞こえますか？") / CODEC_FPS < 5  # 13 秒の暴走は止まる

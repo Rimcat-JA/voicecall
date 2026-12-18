@@ -40,6 +40,16 @@ STREAM_CHUNK_FRAMES = 4
 # 区切って変換するときの左側の文脈。デコーダーは因果的 (スライディング窓 72) なので、
 # 100 フレームあれば一度に変換した結果との差は SNR 約 32 dB、境目の段差も通常のサンプル差より小さい。
 STREAM_CONTEXT_FRAMES = 100
+CODEC_FPS = 12.5
+
+
+def max_frames_for(text: str) -> int:
+    """生成長の上限。サンプリングで終端が出ず話し続ける (短文で 13 秒など) のを防ぐ。
+
+    日本語の発話はおおむね 1 秒 6〜8 文字。遅めに話しても収まるよう 1 文字 0.35 秒 + 1.5 秒とする。
+    """
+    seconds = 1.5 + 0.35 * len(text.strip())
+    return max(12, int(seconds * CODEC_FPS))
 
 
 def prepare_rocm_env() -> None:
@@ -132,7 +142,7 @@ class QwenEngine(Engine):
     def synthesize(self, prompt: Any, text: str) -> tuple[np.ndarray, int]:
         with self._torch.inference_mode():
             wavs, sr = self.model.generate_voice_clone(
-                text=text, language=self.language, voice_clone_prompt=prompt
+                text=text, language=self.language, voice_clone_prompt=prompt, max_new_tokens=max_frames_for(text)
             )
         wav = wavs[0]
         if hasattr(wav, "detach"):
@@ -159,6 +169,7 @@ class QwenEngine(Engine):
         ref_len = 0 if ref is None else int(ref.shape[0])
         codes: list = []
         state = {"emitted": 0, "done": False}
+        limit = max_frames_for(text)
 
         def emit(final: bool) -> None:
             n_new = len(codes) - state["emitted"]
@@ -185,6 +196,11 @@ class QwenEngine(Engine):
                 emit(final=True)
                 raise _StopGeneration  # 以降の全体変換は不要
             codes.append(frame.detach().clone())
+            if len(codes) >= limit:
+                state["done"] = True
+                emit(final=True)
+                log.warning("generation reached the length limit (%d frames); truncated", limit)
+                raise _StopGeneration
             need = self.stream_first_frames if state["emitted"] == 0 else self.stream_chunk_frames
             if len(codes) - state["emitted"] >= need:
                 emit(final=False)
@@ -192,7 +208,9 @@ class QwenEngine(Engine):
         handle = talker.register_forward_hook(hook)
         try:
             with torch.inference_mode():
-                self.model.generate_voice_clone(text=text, language=self.language, voice_clone_prompt=prompt)
+                self.model.generate_voice_clone(
+                    text=text, language=self.language, voice_clone_prompt=prompt, max_new_tokens=limit + 2
+                )
                 if not state["done"] and not should_stop():
                     emit(final=True)  # 終端なしで最大長に達した場合
         except _StopGeneration:
