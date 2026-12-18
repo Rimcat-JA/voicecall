@@ -304,3 +304,29 @@ def test_bad_token_is_rejected(live_server):
     hz.ctl.connect()
     hz.run_until(lambda: hz.ctl.conn_state == "disconnected")
     assert "403" in hz.ctl.last_error and not hz.ctl.ready
+
+
+def test_home_mode_virtual_mic_and_reconnect(live_server, token):
+    hz = Harness(live_server.url, token)
+    hz.ctl.home_mode = OutputMode.CALL
+    hz.connect()
+    assert hz.ctl.mode == OutputMode.CALL, "接続と同時に仮想マイクへ出力する"
+    hz.ctl.submit("マイクから出る文")
+    hz.run_until(hz.idle)
+    assert len(hz.played(CABLE)) > 0 and len(hz.played(HP)) == 0
+    hz.ctl.disconnect("test")
+    assert hz.ctl.mode == OutputMode.PREVIEW  # 切断中は何も出さない
+    hz.connect()
+    assert hz.ctl.mode == OutputMode.CALL, "再接続後も仮想マイクに戻る"
+    hz.ctl.set_devices(HP, CABLE)  # 機器変更後もいったん止めてから戻る
+    assert hz.ctl.mode == OutputMode.CALL
+    hz.tr.close()
+
+
+def test_home_mode_without_cable_stays_preview(live_server, token):
+    hz = Harness(live_server.url, token)
+    hz.player.set_devices(HP, None)
+    hz.ctl.home_mode = OutputMode.CALL
+    hz.connect()
+    assert hz.ctl.mode == OutputMode.PREVIEW and "仮想マイク" in hz.ctl.last_error
+    hz.tr.close()

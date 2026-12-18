@@ -120,11 +120,11 @@ def _wait(qapp, cond, timeout=8.0, be=None):
         time.sleep(0.005)
 
 
-def make_window(qapp, live_server, token, tmp_path, monkeypatch):
+def make_window(qapp, live_server, token, tmp_path, monkeypatch, start_in_call=True, call=CABLE):
     monkeypatch.setenv("VOICECALL_CONFIG_DIR", str(tmp_path / "cfg"))
-    cfg = AppConfig(url=live_server.url, connection="remote")
+    cfg = AppConfig(url=live_server.url, connection="remote", start_in_call=start_in_call)
     cfg.preview_device = HP.to_dict()
-    cfg.call_device = CABLE.to_dict()
+    cfg.call_device = call.to_dict() if call else None
     be = MemoryBackend()
     win = MainWindow(cfg, Player(be), remote=True, remote_token=token)
     return win, be
@@ -136,6 +136,9 @@ def test_window_end_to_end(qapp, live_server, token, tmp_path, monkeypatch):
     assert win.ctl.mode == OutputMode.PREVIEW and "試聴のみ" in win.banner.text()
     win.start_connection()
     _wait(qapp, lambda: win.ctl.ready)
+    # 既定: 接続と同時に仮想マイク (CABLE Input) へ出力する
+    assert win.ctl.mode == OutputMode.CALL and "仮想マイクに出力中" in win.banner.text()
+    assert be.current is not None and be.current.dev.key == CABLE
     assert win.lbl_test.isVisible() and "テスト音" in win.lbl_conn.text() and "リモート" in win.lbl_conn.text()
     assert live_server.engine.calls == 0, "起動時に自動発話してはいけない"
 
@@ -143,10 +146,9 @@ def test_window_end_to_end(qapp, live_server, token, tmp_path, monkeypatch):
     key(win.edit, Qt.Key.Key_Return)
     assert win.edit.toPlainText() == ""
     _wait(qapp, lambda: win.ctl.active is None and win.ctl.metrics, be=be)
-    for _ in range(50):
-        if be.current:
-            be.current.pump()
-        qapp.processEvents()
+    cable_out = [s.output() for s in be.streams if s.dev.key == CABLE]
+    assert any(o.any() for o in cable_out), "仮想マイクに音声が出ていない"
+    assert not any(s.output().any() for s in be.streams if s.dev.key == HP)
 
     # 200/201 文字と下書き保護
     win.edit.setPlainText("あ" * 201)
@@ -154,7 +156,7 @@ def test_window_end_to_end(qapp, live_server, token, tmp_path, monkeypatch):
     assert win.edit.toPlainText() == "あ" * 201 and "200" in win.lbl_error.text()
 
     win._toggle_mode()
-    assert win.ctl.mode == OutputMode.CALL and "通話に送信中" in win.banner.text()
+    assert win.ctl.mode == OutputMode.PREVIEW and "試聴のみ" in win.banner.text()
     win.stop_all()
     win.close()  # 設定保存
     saved = (tmp_path / "cfg" / "config.json").read_text(encoding="utf-8")
@@ -181,3 +183,18 @@ def test_full_queue_keeps_draft(qapp, live_server, token, tmp_path, monkeypatch)
     live_server.engine.gate = None
     win.close()
     _wait(qapp, lambda: live_server.app.state.voicecall.active_session is None)
+
+
+def test_start_in_preview_when_configured(qapp, live_server, token, tmp_path, monkeypatch):
+    win, be = make_window(qapp, live_server, token, tmp_path, monkeypatch, start_in_call=False)
+    win.start_connection()
+    _wait(qapp, lambda: win.ctl.ready)
+    assert win.ctl.mode == OutputMode.PREVIEW and "試聴のみ" in win.banner.text()
+    win.close()
+    _wait(qapp, lambda: live_server.app.state.voicecall.active_session is None)
+
+
+def test_cable_auto_picked_when_unset(qapp, live_server, token, tmp_path, monkeypatch):
+    win, be = make_window(qapp, live_server, token, tmp_path, monkeypatch, call=None)
+    assert win.player.devices[OutputMode.CALL] == CABLE
+    win.close()

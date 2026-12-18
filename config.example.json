@@ -2,6 +2,7 @@
   "preview_device": {"hostapi": "Windows WASAPI", "name": "ヘッドホン (Your Headset)", "channels": 2},
   "call_device": {"hostapi": "Windows WASAPI", "name": "CABLE Input (VB-Audio Virtual Cable)", "channels": 2},
   "volume": 0.8,
+  "start_in_call": true,
   "aizuchi": ["うん", "そうなんだ", "なるほど", "ちょっと待ってね", "ありがとう"],
   "connection": "local",
   "local_engine": "fake",

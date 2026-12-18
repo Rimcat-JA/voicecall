@@ -139,6 +139,8 @@ class SessionController:
         self.hello: Hello | None = None
         self.voice: _Voice | None = None
         self.mode = OutputMode.PREVIEW
+        # 接続完了時・機器変更後に戻るモード。CALL なら起動直後から仮想マイク (CABLE Input) に出力する
+        self.home_mode = OutputMode.PREVIEW
         self.queue: collections.deque[Utterance] = collections.deque()
         self.active: Utterance | None = None
         self.stopping: dict[str, float] = {}  # 停止待ちの ID -> 期限
@@ -254,6 +256,7 @@ class SessionController:
             self.hello = m
             self.conn_state = "connected"
             self._connect_deadline = None
+            self._enter_home_mode()
         elif isinstance(m, Ready):
             self._on_ready(m)
         elif isinstance(m, Start):
@@ -531,8 +534,17 @@ class SessionController:
     def set_devices(self, preview, call) -> None:
         self.cancel_all()
         self.player.set_devices(preview, call)  # 同一機器なら AudioError
-        self.mode = OutputMode.PREVIEW  # デバイス変更後は必ず試聴のみ
+        self.mode = OutputMode.PREVIEW  # 出力先を変える前に必ず停止し、いったん試聴のみに戻す
+        if self.conn_state == "connected":
+            self._enter_home_mode()
         self._emit()
+
+    def _enter_home_mode(self) -> None:
+        if self.home_mode != OutputMode.CALL or self.mode == OutputMode.CALL:
+            return
+        r = self.set_mode(OutputMode.CALL)
+        if not r.ok:
+            self._error(f"仮想マイクに出力できません: {r.reason}")
 
     # --- 声の登録 -----------------------------------------------------------
     def check_reference(self, wav_bytes: bytes, transcript: str) -> list[str]:

@@ -3,7 +3,8 @@
 誤送信防止:
 - IME の変換中 (preedit がある間) の Enter は送信しない。確定に使った同じ Enter も送信しない。
 - キーリピートの Enter は無視する。空白だけの入力は無視する。
-- 「通話に送信中」は文字と色の両方で常時表示する。起動時は必ず試聴のみ、自動発話しない。
+- 「仮想マイクに出力中」は文字と色の両方で常時表示する。起動時に自動発話しない。
+- 既定では接続完了と同時に仮想マイク (CABLE Input) へ出力する。設定で「試聴のみ」から始めることもできる。
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from client.audio import AudioError, DeviceKey, MemoryBackend, OutputMode, Player, resolve_device
+from client.audio import AudioError, DeviceKey, MemoryBackend, OutputMode, Player, auto_pick_cable, resolve_device
 from client.config import AppConfig, config_dir
 from client.launcher import LocalServer
 from client.session import AIZUCHI_SLOTS, SessionController
@@ -124,7 +125,7 @@ class ModeBanner(QLabel):
 
     def set_mode(self, mode: OutputMode) -> None:
         if mode == OutputMode.CALL:
-            self.setText("● 通話に送信中 — 相手に聞こえます")
+            self.setText("● 仮想マイクに出力中 — 相手に聞こえます")
             self.setStyleSheet("background:#c62828;color:white;border-radius:6px;padding:6px;")
         else:
             self.setText("試聴のみ — 相手には届きません")
@@ -142,6 +143,7 @@ class MainWindow(QMainWindow):
         self._starting_until = 0.0
         self._audio_error = audio_error
         self.ctl = SessionController(_NullTransport(), player, remote=remote)
+        self.ctl.home_mode = OutputMode.CALL if cfg.start_in_call else OutputMode.PREVIEW
         for i, t in enumerate(cfg.aizuchi):
             self.ctl.set_aizuchi_text(i, t)
         self.ctl.listeners.append(self._on_ctl_event)
@@ -256,6 +258,10 @@ class MainWindow(QMainWindow):
         cl = DeviceKey.from_dict(self.cfg.call_device)
         pv = pv if resolve_device(pv, devs) else None
         cl = cl if resolve_device(cl, devs) else None
+        if cl is None:
+            cl = auto_pick_cable(self.player.backend)  # 未設定なら VB-CABLE を自動で選ぶ
+            if cl is not None and cl != pv:
+                self.cfg.call_device = cl.to_dict()
         if pv is not None and pv == cl:
             cl = None
         self.player.set_devices(pv, cl)
@@ -390,7 +396,7 @@ class MainWindow(QMainWindow):
         self.lbl_conn.setText(s)
         self.lbl_test.setVisible(c.is_test_voice)
         self.banner.set_mode(c.mode)
-        self.btn_mode.setText("試聴に戻す" if c.mode == OutputMode.CALL else "通話に送信する")
+        self.btn_mode.setText("試聴のみに切り替え" if c.mode == OutputMode.CALL else "仮想マイクに出力")
         for i, b in enumerate(self.btn_aizuchi):
             slot = c.aizuchi[i]
             mark = " ✓" if slot.pcm is not None else ""
@@ -468,7 +474,7 @@ class SettingsDialog(QDialog):
         self._fill_devices()
         btn_refresh = QPushButton("機器を再検出")
         btn_refresh.clicked.connect(self._fill_devices)
-        btn_apply = QPushButton("機器を適用 (再生を止めて試聴モードに戻ります)")
+        btn_apply = QPushButton("機器を適用 (再生中の音声は止まります)")
         btn_apply.clicked.connect(self._apply_devices)
         self.sl_volume = QSlider(Qt.Orientation.Horizontal)
         self.sl_volume.setRange(0, 100)
@@ -477,12 +483,16 @@ class SettingsDialog(QDialog):
         btn_tone = QPushButton("低音量のテスト音を鳴らす (現在の出力モード)")
         btn_tone.clicked.connect(self._tone)
         f.addRow("試聴先 (ヘッドホン)", self.cb_preview)
-        f.addRow("通話送信先 (CABLE Input)", self.cb_call)
+        f.addRow("仮想マイク (CABLE Input)", self.cb_call)
         f.addRow(btn_refresh)
         f.addRow(btn_apply)
         f.addRow("音量", self.sl_volume)
         f.addRow(btn_tone)
-        f.addRow(QLabel("Discord の入力デバイスは「CABLE Output」、出力はヘッドホンにします (README 参照)。"))
+        self.chk_start_call = QCheckBox("起動直後から仮想マイクに出力する (オフなら「試聴のみ」で始まる)")
+        self.chk_start_call.setChecked(self.win.cfg.start_in_call)
+        self.chk_start_call.toggled.connect(self._set_start_call)
+        f.addRow(self.chk_start_call)
+        f.addRow(QLabel("通話アプリのマイク (入力デバイス) を「CABLE Output」にすると、入力した文がマイクの声として届きます。"))
         return w
 
     def _fill_devices(self) -> None:
@@ -506,6 +516,11 @@ class SettingsDialog(QDialog):
             return
         self.win.cfg.preview_device = pv.to_dict() if pv else None
         self.win.cfg.call_device = cl.to_dict() if cl else None
+        self.win.cfg.save()
+
+    def _set_start_call(self, on: bool) -> None:
+        self.win.cfg.start_in_call = on
+        self.ctl.home_mode = OutputMode.CALL if on else OutputMode.PREVIEW
         self.win.cfg.save()
 
     def _tone(self) -> None:

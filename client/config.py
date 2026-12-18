@@ -29,6 +29,7 @@ class AppConfig:
     preview_device: dict | None = None
     call_device: dict | None = None
     volume: float = 0.8
+    start_in_call: bool = True  # 起動直後から仮想マイク (CABLE Input) に出力する
     aizuchi: list[str] = field(default_factory=lambda: list(DEFAULT_AIZUCHI))
     connection: str = "local"  # local | remote
     local_engine: str = "fake"  # fake | qwen

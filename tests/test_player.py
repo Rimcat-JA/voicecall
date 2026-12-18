@@ -13,6 +13,7 @@ from client.audio import (
     MemoryBackend,
     OutputMode,
     Player,
+    auto_pick_cable,
     resolve_device,
 )
 
@@ -191,3 +192,16 @@ def test_volume_applied_on_write(setup):
     drain(be, p, 4)
     out = be.current.output()[:, 0]
     assert np.isclose(out[out != 0].max(), 0.25, atol=1e-3)
+
+
+def test_auto_pick_cable_prefers_wasapi_and_checks_format():
+    devs = [
+        DeviceInfo(0, DeviceKey("MME", "CABLE Input (VB-Audio Virtual C", 2)),
+        DeviceInfo(1, DeviceKey("Windows WASAPI", "CABLE Input (VB-Audio Virtual Cable)", 2)),
+        DeviceInfo(2, DeviceKey("Windows WASAPI", "Speakers", 2)),
+    ]
+    be = MemoryBackend(devs)
+    assert auto_pick_cable(be).hostapi == "Windows WASAPI"
+    be.unsupported.add(1)  # 48 kHz で開けなければ次の候補へ
+    assert auto_pick_cable(be).hostapi == "MME"
+    assert auto_pick_cable(MemoryBackend([devs[2]])) is None

@@ -74,6 +74,28 @@ def output_channels(key: DeviceKey) -> int:
     return 2 if key.channels >= 2 else 1
 
 
+CABLE_PREFIX = "CABLE Input"
+HOSTAPI_PREFERENCE = ["Windows WASAPI", "Windows DirectSound", "MME"]
+
+
+def auto_pick_cable(backend: "Backend") -> DeviceKey | None:
+    """仮想マイク用の再生デバイス (VB-CABLE の CABLE Input) を探す。
+
+    1 つのホスト API に候補がちょうど 1 件あり、48 kHz で開けるものだけを返す。見つからなければ None。
+    """
+    devs = backend.list_devices()
+    for api in HOSTAPI_PREFERENCE:
+        cands = [d for d in devs if d.key.hostapi == api and d.key.name.startswith(CABLE_PREFIX)]
+        if len(cands) != 1:
+            continue
+        try:
+            backend.check(cands[0], output_channels(cands[0].key))
+        except AudioError:
+            continue
+        return cands[0].key
+    return None
+
+
 # --- バックエンド -------------------------------------------------------------
 
 
@@ -281,7 +303,7 @@ class Player:
     # 機器設定 ------------------------------------------------------------
     def set_devices(self, preview: DeviceKey | None, call: DeviceKey | None) -> None:
         if preview is not None and preview == call:
-            raise AudioError("試聴先と通話送信先に同じ機器は選べません")
+            raise AudioError("試聴先と仮想マイク (CABLE Input) に同じ機器は選べません")
         self.close()  # 出力先変更時は必ず先に停止
         self.devices = {OutputMode.PREVIEW: preview, OutputMode.CALL: call}
 
@@ -298,7 +320,7 @@ class Player:
             raise AudioError("出力機器が選ばれていません。設定で選択してください")
         other = self.devices[OutputMode.CALL if mode == OutputMode.PREVIEW else OutputMode.PREVIEW]
         if other is not None and other == key:
-            raise AudioError("試聴先と通話送信先に同じ機器は選べません")
+            raise AudioError("試聴先と仮想マイク (CABLE Input) に同じ機器は選べません")
         dev = resolve_device(key, self.backend.list_devices())
         if dev is None:
             raise AudioError("選択した出力機器が見つからないか重複しています。再選択してください")
