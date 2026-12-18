@@ -1,6 +1,6 @@
 # クライアント (Windows の GUI 端末)
 PySide6>=6.8
 sounddevice>=0.5
-numpy>=2.0
+numpy>=1.26
 pydantic>=2.7
 websockets>=14  # ベンチマーク用の非 Qt 通信路

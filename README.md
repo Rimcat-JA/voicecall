@@ -130,8 +130,8 @@ py -3.12 -m venv .venv-server
 `qwen-tts 0.1.1` は `transformers==4.57.3` と `accelerate==1.12.0` に固定されている (固定版ファイルに反映済み)。
 FlashAttention は必須ではない。初回はモデルを Hugging Face からダウンロードする。
 
-Windows ネイティブで依存関係が解決しない場合は、サーバーだけを WSL2 か別の Linux 環境で動かす (§5 と同じ手順。
-クライアントは `--remote` で接続する。表示は「リモート」になるが、WSL2 なら処理は手元の PC で行われる)。
+Windows ネイティブで依存関係が解決しない場合は、サーバーだけを WSL2 で動かす (§6.4 と同じ手順。
+クライアントは `--wsl` で接続し、表示は「ローカル (WSL2)」になる)。
 
 **モデルの revision を記録する**: ダウンロード後、
 `%USERPROFILE%\.cache\huggingface\hub\models--Qwen--Qwen3-TTS-12Hz-0.6B-Base\snapshots\` の下にあるフォルダー名
@@ -238,23 +238,95 @@ dtype は既定で GPU に合わせて選ぶ (bf16 に対応していれば bflo
 
 ---
 
-## 6. AMD Radeon RX 9070 XT (Linux + ROCm)
+## 6. AMD Radeon RX 9070 XT (ROCm) — 同じ PC の WSL2 で動かす
 
-1. [AMD Radeon の Linux 対応表](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/native_linux/native_linux_compatibility.html)
-   で、RX 9070 XT に対応する Linux・ROCm・PyTorch の組み合わせを選んで入れる (PyTorch は AMD 推奨の配布元から入れる)。
-2. 次の順に確認し、**ROCm の動作確認** と **このモデルの動作確認** を分けて記録する。
-   ```sh
-   python -c "import torch; print(torch.__version__, torch.version.hip, torch.cuda.is_available()); print(torch.cuda.get_device_name(0))"
-   python -c "import torch; a=torch.randn(1024,1024,device='cuda'); print((a@a).sum().item())"
-   pip install -r requirements/server-qwen.linux.lock.txt
-   VOICECALL_GPU_TEST=1 VOICECALL_TEST_WAV=/path/ref.wav VOICECALL_TEST_TRANSCRIPT='書き起こし' \
-     python -m pytest -q tests/test_gpu_qwen.py -s      # 短文 1 件 → 連続 20 件
-   python -m server --engine qwen --attn sdpa --token-file voicecall.token
+Windows の GUI・VB-CABLE・Discord はそのまま使い、推論サーバーだけを同じ PC の WSL2 (Ubuntu) で動かす。
+処理は手元の PC で完結するので、画面には「ローカル (WSL2)」と表示され、貸出先についての警告は出ない。
+
+**AMD の公式対応 (2026-12-19 に確認。ROCm on Radeon のドキュメントは 7.2.1 まで)**
+
+| 項目 | 内容 |
+|---|---|
+| ROCm / PyTorch | ROCm 7.2.1 / PyTorch 2.9.1 (公式の本番版) |
+| WSL2 | RX 9070 XT は対応。Windows 側のドライバーは「AMD Software: Adrenalin Edition for WSL2」(対応表では 26.1.1、トップページでは 26.2.2 を ROCDXG の本番対応版として案内)。Ubuntu 24.04.2 / 22.04 |
+| Linux を直接起動 | Ubuntu 24.04.4 (HWE)、22.04.5 (HWE)、RHEL 10.1 |
+| Python | 3.12 (Ubuntu 24.04) |
+| numpy | この torch は numpy 2 と互換性がないため **1.26.4** を使う (`requirements/server-qwen.rocm.linux.lock.txt` に反映済み) |
+
+出典: [Linux の対応表](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/native_linux/native_linux_compatibility.html)、
+[WSL の対応表](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/wsl/wsl_compatibility.html)、
+[PyTorch の導入 (Linux)](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installrad/native_linux/install-pytorch.html)。
+**WSL 用の導入手順ページは確認時点で 404 だった**。ドライバーと ROCm の導入は、AMD の
+[ROCm on Radeon ドキュメント](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/index.html) の最新の WSL 手順に従う。
+
+### 6.1 準備 (利用者が行う。アプリはドライバーや OS の設定を変更しない)
+
+1. Windows に「Adrenalin Edition for WSL2」の対応版を入れる (上の表を参照)。
+2. WSL2 と Ubuntu 24.04 を入れる (PowerShell を管理者として実行)。
+   ```powershell
+   wsl --install -d Ubuntu-24.04
    ```
-3. CUDA 専用の拡張 (FlashAttention など) は使わない。attention は標準の `sdpa` から試し、問題があれば `eager` を試す。
-   Windows 側は同じ GUI を `--remote` で使う (WSL2 や別 PC への接続は §5 と同じ SSH 転送で行う)。
+3. Ubuntu の中で、AMD の WSL 手順に従って ROCm 7.2.1 (WSL 用) を入れる。
 
----
+### 6.2 推論サーバーの環境 (Ubuntu の中)
+
+```sh
+sudo apt update && sudo apt install -y python3.12-venv git
+git clone https://github.com/Rimcat-JA/voicecall.git ~/voicecall
+cd ~/voicecall
+python3.12 -m venv .venv-server && . .venv-server/bin/activate
+pip install --upgrade pip wheel
+# AMD 配布の ROCm 7.2.1 用 wheel (Ubuntu 24.04 / Python 3.12)。URL は AMD の導入ページのもの
+wget https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1/torch-2.9.1%2Brocm7.2.1.lw.gitff65f5bc-cp312-cp312-linux_x86_64.whl
+wget https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1/torchaudio-2.9.0%2Brocm7.2.1.gite3c6ee2b-cp312-cp312-linux_x86_64.whl
+wget https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.1/triton-3.5.1%2Brocm7.2.1.gita272dfa8-cp312-cp312-linux_x86_64.whl
+pip install torch-2.9.1+rocm7.2.1.lw.gitff65f5bc-cp312-cp312-linux_x86_64.whl \
+            torchaudio-2.9.0+rocm7.2.1.gite3c6ee2b-cp312-cp312-linux_x86_64.whl \
+            triton-3.5.1+rocm7.2.1.gita272dfa8-cp312-cp312-linux_x86_64.whl
+pip install -r requirements/server-qwen.rocm.linux.lock.txt
+rm -f *.whl
+```
+
+WSL の手順に、torch を入れた後の追加作業 (ライブラリの差し替えなど) があれば、それにも従う。
+
+### 6.3 確認 (この順に。ROCm の確認とモデルの確認を分けて記録する)
+
+```sh
+python -c "import torch; print(torch.__version__, torch.version.hip, torch.cuda.is_available()); print(torch.cuda.get_device_name(0))"
+python -c "import torch; a=torch.randn(1024,1024,device='cuda'); print((a@a).sum().item())"
+VOICECALL_GPU_TEST=1 \
+VOICECALL_TEST_WAV=/mnt/c/Users/<ユーザー名>/Downloads/voicecall_voice/voice_A.wav \
+VOICECALL_TEST_TRANSCRIPT="$(cat /mnt/c/Users/<ユーザー名>/Downloads/voicecall_voice/voice_A.txt)" \
+  python -m pytest -q tests/test_gpu_qwen.py -s      # 短文 1 件 → 連続 20 件
+```
+
+1 行目で `True` と GPU 名が出れば ROCm は動いている。3 行目でモデルの読み込み時間、初回の生成時間、20 件連続の時間が出る。
+
+### 6.4 起動と接続
+
+1. Windows 側でトークンを作る (このファイルは Git に入れない)。
+   ```powershell
+   .\.venv-dev\Scripts\python -m server --gen-token | Out-File -Encoding ascii -NoNewline $env:USERPROFILE\voicecall.token
+   ```
+2. Ubuntu 側でサーバーを起動する。最初は fake で接続を確認し、次に qwen にする。
+   ```sh
+   cd ~/voicecall && . .venv-server/bin/activate
+   python -m server --engine fake --token-file /mnt/c/Users/<ユーザー名>/voicecall.token
+   python -m server --engine qwen --attn sdpa --token-file /mnt/c/Users/<ユーザー名>/voicecall.token
+   ```
+3. Windows 側でクライアントを起動する。
+   ```powershell
+   .\.venv-dev\Scripts\python -m client --wsl --token-file $env:USERPROFILE\voicecall.token
+   ```
+4. 設定 → 声の登録 で `voice_A.wav` と `voice_A.txt` を登録し、「試聴のみに切り替え」→ テスト発話で確認する。
+
+- attention は標準の `sdpa` から試し、問題があれば `--attn eager` を試す。CUDA 専用の拡張 (FlashAttention など) は使わない。
+- Windows から `127.0.0.1:8765` に届かない場合は、WSL のネットワークを mirrored モードにする
+  (`%USERPROFILE%\.wslconfig` の `[wsl2]` に `networkingMode=mirrored` を書き、`wsl --shutdown`)。
+  **WSL2 からの localhost 転送は実機で未確認**。
+- 別の選択肢として、AMD の対応表では **Windows ネイティブ** でも RX 9070 XT と PyTorch 2.9 (ROCm 7.2.1、Python 3.12) に対応している
+  ([Windows の対応表](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/windows/windows_compatibility.html))。
+  WSL2 で問題が出た場合に試せる (未確認)。
 
 ## 7. テストとベンチマーク
 
@@ -373,6 +445,7 @@ Start-Process -NoNewWindow .\.venv-server\Scripts\python -ArgumentList "-m","ser
 | FastAPI / uvicorn / websockets / scipy / pydantic | 0.168.3 / 0.58.0 / 17.4 / 1.18.1 / 2.14.4 | 全試験 |
 | qwen-tts | 0.1.1 | API (`from_pretrained`・`create_voice_clone_prompt`・`generate_voice_clone`) をソースで確認しただけ。**実行は未確認** |
 | transformers / accelerate | 4.57.3 / 1.12.0 (qwen-tts の固定に従う) | 依存関係の解決だけ |
+| numpy / scipy (ROCm 用の固定) | 1.26.4 / 1.17.1 | fake を使った試験 (Windows。GPU は未確認) |
 | torch | 未導入 | 未確認 |
 | モデル | Qwen/Qwen3-TTS-12Hz-0.6B-Base | revision 未記録 (§3.1 の手順で記録する) |
 

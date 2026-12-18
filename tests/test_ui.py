@@ -198,3 +198,15 @@ def test_cable_auto_picked_when_unset(qapp, live_server, token, tmp_path, monkey
     win, be = make_window(qapp, live_server, token, tmp_path, monkeypatch, call=None)
     assert win.player.devices[OutputMode.CALL] == CABLE
     win.close()
+
+
+def test_wsl_mode_is_local_processing(qapp, live_server, token, tmp_path, monkeypatch):
+    monkeypatch.setenv("VOICECALL_CONFIG_DIR", str(tmp_path / "cfg"))
+    cfg = AppConfig(url=live_server.url, connection="wsl", preview_device=HP.to_dict(), call_device=CABLE.to_dict())
+    win = MainWindow(cfg, Player(MemoryBackend()), remote=False, remote_token=token, wsl=True)
+    win.start_connection()
+    _wait(qapp, lambda: win.ctl.ready)
+    assert "ローカル (WSL2)" in win.lbl_conn.text() and not win.processing_remote
+    assert win.launcher is None, "WSL2 では子プロセスを起動しない"
+    win.close()
+    _wait(qapp, lambda: live_server.app.state.voicecall.active_session is None)

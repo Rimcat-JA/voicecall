@@ -133,16 +133,20 @@ class ModeBanner(QLabel):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, cfg: AppConfig, player: Player, *, remote: bool, remote_token: str | None, audio_error: str = ""):
+    def __init__(self, cfg: AppConfig, player: Player, *, remote: bool, remote_token: str | None, audio_error: str = "",
+                 wsl: bool = False):
         super().__init__()
         self.cfg = cfg
         self.player = player
-        self.remote = remote
+        # remote: 起動済みのサーバーに接続する (子プロセスを起動しない)。
+        # wsl: その接続先が同じ PC の WSL2。処理は手元で行われるので「リモート」の警告は出さない。
+        self.remote = remote or wsl
+        self.wsl = wsl
         self._remote_token = remote_token
         self.launcher: LocalServer | None = None
         self._starting_until = 0.0
         self._audio_error = audio_error
-        self.ctl = SessionController(_NullTransport(), player, remote=remote)
+        self.ctl = SessionController(_NullTransport(), player, remote=self.processing_remote)
         self.ctl.home_mode = OutputMode.CALL if cfg.start_in_call else OutputMode.PREVIEW
         for i, t in enumerate(cfg.aizuchi):
             self.ctl.set_aizuchi_text(i, t)
@@ -155,6 +159,11 @@ class MainWindow(QMainWindow):
         self._timer.timeout.connect(self._tick)
         self._timer.start()
         self._refresh()
+
+    @property
+    def processing_remote(self) -> bool:
+        """参照音声や発話文が手元の PC 以外 (貸出先など) で処理されるか。"""
+        return self.remote and not self.wsl
 
     # --- 構築 ---------------------------------------------------------------
     def _build(self) -> None:
@@ -276,7 +285,7 @@ class MainWindow(QMainWindow):
         if self.remote:
             token = self._remote_token or os.environ.get(TOKEN_ENV, "")
             if not token:
-                self._show_error(f"リモート接続のトークンがありません。{TOKEN_ENV} か --token-file を指定してください")
+                self._show_error(f"接続用のトークンがありません。{TOKEN_ENV} か --token-file を指定してください")
                 return
         else:
             if self.launcher is None:
@@ -384,7 +393,7 @@ class MainWindow(QMainWindow):
 
     def _refresh(self) -> None:
         c = self.ctl
-        where = "リモート" if self.remote else "ローカル"
+        where = "ローカル (WSL2)" if self.wsl else "リモート" if self.remote else "ローカル"
         if c.conn_state == "connected" and c.hello:
             s = f"接続中 ({where}) · {c.hello.engine} · {c.hello.model}"
         elif c.conn_state == "connecting" or time.monotonic() < self._starting_until:
@@ -546,8 +555,8 @@ class SettingsDialog(QDialog):
         self.ed_transcript.setMaximumHeight(80)
         v.addWidget(self.ed_transcript)
         self.chk_remote = QCheckBox("参照音声・書き起こし・発話文がリモートの貸出先で処理されることを理解しました")
-        self.chk_remote.setVisible(self.win.remote)
-        if self.win.remote:
+        self.chk_remote.setVisible(self.win.processing_remote)
+        if self.win.processing_remote:
             warn = QLabel("リモート接続です。SSH は通信を保護しますが、ホスト側で閲覧されるリスクは残ります。")
             warn.setStyleSheet("color:#b71c1c;font-weight:bold;")
             warn.setWordWrap(True)
@@ -590,7 +599,7 @@ class SettingsDialog(QDialog):
         if self._wav is None:
             QMessageBox.warning(self, "登録", "WAV を選んでください")
             return
-        if self.win.remote and not self.chk_remote.isChecked():
+        if self.win.processing_remote and not self.chk_remote.isChecked():
             QMessageBox.warning(self, "登録", "リモートで処理されることの確認にチェックしてください")
             return
         try:
@@ -665,11 +674,13 @@ class SettingsDialog(QDialog):
         f = QFormLayout(w)
         cfg = self.win.cfg
         self.rb_local = QRadioButton("ローカル (このアプリがサーバーを起動)")
+        self.rb_wsl = QRadioButton("WSL2 (同じ PC の Linux で起動済みのサーバーに接続)")
         self.rb_remote = QRadioButton("リモート (SSH 転送済みのサーバーに接続)")
         grp = QButtonGroup(w)
         grp.addButton(self.rb_local)
+        grp.addButton(self.rb_wsl)
         grp.addButton(self.rb_remote)
-        (self.rb_remote if cfg.connection == "remote" else self.rb_local).setChecked(True)
+        {"remote": self.rb_remote, "wsl": self.rb_wsl}.get(cfg.connection, self.rb_local).setChecked(True)
         self.cb_engine = QComboBox()
         self.cb_engine.addItems(["fake", "qwen"])
         self.cb_engine.setCurrentText(cfg.local_engine)
@@ -678,13 +689,14 @@ class SettingsDialog(QDialog):
         self.ed_args = QLineEdit(" ".join(cfg.server_args))
         self.ed_args.setPlaceholderText("例: --revision <hash> --dtype float16")
         f.addRow(self.rb_local)
+        f.addRow(self.rb_wsl)
         f.addRow(self.rb_remote)
         f.addRow("ローカルのエンジン", self.cb_engine)
         f.addRow("サーバーの Python", self.ed_python)
         f.addRow("追加引数", self.ed_args)
         f.addRow("接続先", QLabel(cfg.url))
-        f.addRow(QLabel("リモートのトークンは環境変数 VOICECALL_TOKEN か起動時の --token-file で渡します (保存しません)。\n"
-                        "ローカル/リモートの切替は保存後にアプリを再起動すると反映されます。"))
+        f.addRow(QLabel("WSL2・リモートのトークンは環境変数 VOICECALL_TOKEN か起動時の --token-file で渡します (保存しません)。\n"
+                        "接続方式の切替は保存後にアプリを再起動すると反映されます。"))
         btn = QPushButton("保存して再接続")
         btn.clicked.connect(self._save_conn)
         f.addRow(btn)
@@ -692,12 +704,13 @@ class SettingsDialog(QDialog):
 
     def _save_conn(self) -> None:
         cfg = self.win.cfg
-        cfg.connection = "remote" if self.rb_remote.isChecked() else "local"
+        cfg.connection = "remote" if self.rb_remote.isChecked() else "wsl" if self.rb_wsl.isChecked() else "local"
         cfg.local_engine = self.cb_engine.currentText()
         cfg.server_python = self.ed_python.text().strip()
         cfg.server_args = self.ed_args.text().split()
         cfg.save()
-        if (cfg.connection == "remote") == self.win.remote:
+        current = "wsl" if self.win.wsl else "remote" if self.win.remote else "local"
+        if cfg.connection == current:
             self.win.start_connection()
 
 
@@ -706,6 +719,7 @@ def run(argv: list[str] | None = None) -> int:
 
     p = argparse.ArgumentParser(prog="python -m client")
     p.add_argument("--remote", action="store_true", help="リモート (SSH 転送) に接続する")
+    p.add_argument("--wsl", action="store_true", help="同じ PC の WSL2 で起動済みのサーバーに接続する")
     p.add_argument("--local", action="store_true", help="ローカルでサーバーを起動する")
     p.add_argument("--engine", choices=["fake", "qwen"], help="ローカル起動するエンジン")
     p.add_argument("--token-file", help="リモート接続用トークンのファイル")
@@ -714,6 +728,8 @@ def run(argv: list[str] | None = None) -> int:
     cfg = AppConfig.load()
     if args.remote:
         cfg.connection = "remote"
+    if args.wsl:
+        cfg.connection = "wsl"
     if args.local:
         cfg.connection = "local"
     if args.engine:
@@ -732,7 +748,8 @@ def run(argv: list[str] | None = None) -> int:
         backend = MemoryBackend(devices=[])
         audio_error = f"音声出力を初期化できません (PortAudio): {e}. README のトラブルシューティングを参照してください"
     player = Player(backend)
-    win = MainWindow(cfg, player, remote=cfg.connection == "remote", remote_token=token, audio_error=audio_error)
+    win = MainWindow(cfg, player, remote=cfg.connection == "remote", remote_token=token, audio_error=audio_error,
+                     wsl=cfg.connection == "wsl")
     win.show()
     win.start_connection()  # 接続するだけ。自動発話はしない
     return app.exec()

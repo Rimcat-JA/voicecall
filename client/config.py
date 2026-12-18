@@ -31,7 +31,7 @@ class AppConfig:
     volume: float = 0.8
     start_in_call: bool = True  # 起動直後から仮想マイク (CABLE Input) に出力する
     aizuchi: list[str] = field(default_factory=lambda: list(DEFAULT_AIZUCHI))
-    connection: str = "local"  # local | remote
+    connection: str = "local"  # local | wsl | remote
     local_engine: str = "fake"  # fake | qwen
     server_python: str = ""  # 空ならクライアントと同じ Python
     server_args: list[str] = field(default_factory=list)  # 例: ["--revision", "<hash>"]
@@ -51,7 +51,7 @@ class AppConfig:
         if not isinstance(cfg.aizuchi, list) or len(cfg.aizuchi) != len(DEFAULT_AIZUCHI):
             cfg.aizuchi = list(DEFAULT_AIZUCHI)
         cfg.volume = min(1.0, max(0.0, float(cfg.volume)))
-        if cfg.connection not in ("local", "remote"):
+        if cfg.connection not in ("local", "wsl", "remote"):
             cfg.connection = "local"
         return cfg
 

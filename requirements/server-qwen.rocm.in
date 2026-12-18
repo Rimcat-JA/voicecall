@@ -1,0 +1,6 @@
+# Qwen3-TTS を ROCm 7.2.1 (RX 9070 XT など) で動かす推論サーバー (Linux / WSL2、Python 3.12)
+# torch / torchaudio / triton は AMD 配布の ROCm 用 wheel を先に入れる (README §6)。
+# AMD の資料によると、この torch は numpy 2 と互換性がないため numpy を 1.26.4 に固定する。
+-r server.in
+qwen-tts==0.1.1
+numpy==1.26.4
