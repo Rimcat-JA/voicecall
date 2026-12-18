@@ -85,12 +85,13 @@ def test_underrun_counted(setup):
     be, p, _ = setup
     p.ensure_output(OutputMode.PREVIEW)
     p.begin_clip("a")
+    blocks = PREROLL_SAMPLES // 960 + 2
     p.feed("a", ramp(PREROLL_SAMPLES))
-    drain(be, p, 4)
+    drain(be, p, blocks)
     assert p.underruns == 1
     p.feed("a", ramp(PREROLL_SAMPLES))
     p.end_clip("a")
-    drain(be, p, 4)
+    drain(be, p, blocks)
     assert p.underruns == 1  # 正常な終端は音切れではない
 
 
@@ -205,3 +206,12 @@ def test_auto_pick_cable_prefers_wasapi_and_checks_format():
     be.unsupported.add(1)  # 48 kHz で開けなければ次の候補へ
     assert auto_pick_cable(be).hostapi == "MME"
     assert auto_pick_cable(MemoryBackend([devs[2]])) is None
+
+
+def test_preroll_is_configurable(setup):
+    be, p, _ = setup
+    p.preroll_samples = 2880  # 60 ms
+    p.ensure_output(OutputMode.PREVIEW)
+    p.begin_clip("a")
+    p.feed("a", ramp(2880))
+    assert be.current.pump().any()

@@ -122,9 +122,12 @@ def main(argv=None):
     p.add_argument("--device", help="試聴先の出力機器名の一部 (省略時はメモリ出力)")
     p.add_argument("--label", default="local", help="接続方式の記録用 (local / ssh-vast など)")
     p.add_argument("--json", help="結果を書き出す JSON のパス")
+    p.add_argument("--preroll-ms", type=int, default=None, help="再生開始前にためる量 (既定はクライアントの既定値)")
     args = p.parse_args(argv)
 
     r = Runner(args)
+    if args.preroll_ms is not None:
+        r.player.preroll_samples = SAMPLE_RATE * args.preroll_ms // 1000
     t0 = time.monotonic()
     r.ctl.connect()
     r.until(lambda: r.ctl.conn_state == "connected", timeout=30)
@@ -181,6 +184,7 @@ def main(argv=None):
         "engine": hello.engine, "model": hello.model, "connection": args.label,
         "output": args.device or "memory(realtime)",
         "dac_time": r.player.dac_time_available,
+        "preroll_ms": r.player.preroll_samples * 1000 // SAMPLE_RATE,
         "first_utterance_ms": {"first_pcm": first.first_pcm_ms, "first_audible": first.first_audible_ms},
         "per_phrase": [],
         "overall": {

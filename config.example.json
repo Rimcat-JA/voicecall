@@ -3,6 +3,7 @@
   "call_device": {"hostapi": "Windows WASAPI", "name": "CABLE Input (VB-Audio Virtual Cable)", "channels": 2},
   "volume": 0.8,
   "start_in_call": true,
+  "preroll_ms": 500,
   "aizuchi": ["うん", "そうなんだ", "なるほど", "ちょっと待ってね", "ありがとう"],
   "connection": "local",
   "local_engine": "fake",

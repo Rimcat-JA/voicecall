@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSlider,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -152,6 +153,7 @@ class MainWindow(QMainWindow):
             self.ctl.set_aizuchi_text(i, t)
         self.ctl.listeners.append(self._on_ctl_event)
         self.player.volume = cfg.volume
+        self.player.preroll_samples = 48000 * cfg.preroll_ms // 1000
         self._apply_saved_devices()
         self._build()
         self._timer = QTimer(self)
@@ -489,6 +491,12 @@ class SettingsDialog(QDialog):
         self.sl_volume.setRange(0, 100)
         self.sl_volume.setValue(int(self.win.player.volume * 100))
         self.sl_volume.valueChanged.connect(lambda v: setattr(self.win.player, "volume", v / 100))
+        self.sp_preroll = QSpinBox()
+        self.sp_preroll.setRange(20, 1500)
+        self.sp_preroll.setSingleStep(20)
+        self.sp_preroll.setSuffix(" ms")
+        self.sp_preroll.setValue(self.win.cfg.preroll_ms)
+        self.sp_preroll.valueChanged.connect(self._set_preroll)
         btn_tone = QPushButton("低音量のテスト音を鳴らす (現在の出力モード)")
         btn_tone.clicked.connect(self._tone)
         f.addRow("試聴先 (ヘッドホン)", self.cb_preview)
@@ -496,6 +504,7 @@ class SettingsDialog(QDialog):
         f.addRow(btn_refresh)
         f.addRow(btn_apply)
         f.addRow("音量", self.sl_volume)
+        f.addRow("再生前にためる量 (短いほど早く鳴るが、音切れしやすい)", self.sp_preroll)
         f.addRow(btn_tone)
         self.chk_start_call = QCheckBox("起動直後から仮想マイクに出力する (オフなら「試聴のみ」で始まる)")
         self.chk_start_call.setChecked(self.win.cfg.start_in_call)
@@ -525,6 +534,11 @@ class SettingsDialog(QDialog):
             return
         self.win.cfg.preview_device = pv.to_dict() if pv else None
         self.win.cfg.call_device = cl.to_dict() if cl else None
+        self.win.cfg.save()
+
+    def _set_preroll(self, ms: int) -> None:
+        self.win.cfg.preroll_ms = ms
+        self.win.player.preroll_samples = 48000 * ms // 1000
         self.win.cfg.save()
 
     def _set_start_call(self, on: bool) -> None:

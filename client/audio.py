@@ -21,7 +21,10 @@ import numpy as np
 from shared.protocol import FRAME_SAMPLES, SAMPLE_RATE
 
 RING_SECONDS = 2.0
-PREROLL_SAMPLES = SAMPLE_RATE * 60 // 1000  # 60 ms
+# 仕様の初期値は 60 ms。逐次生成では生成速度が再生速度とほぼ同じ (RX 9070 XT で実時間係数 0.9〜1.3) のため、
+# 60 ms だと音切れが多い。500 ms ためると出力開始は約 0.73 秒で音切れ 0 回だった (2026-12-19 実測)
+DEFAULT_PREROLL_MS = 500
+PREROLL_SAMPLES = SAMPLE_RATE * DEFAULT_PREROLL_MS // 1000
 MAX_PENDING_SECONDS = 90.0  # 受信済み・未再生の上限 (200 文字の発話に十分)
 
 
@@ -280,6 +283,8 @@ class Player:
         self.clock = clock
         self.devices: dict[OutputMode, DeviceKey | None] = {OutputMode.PREVIEW: None, OutputMode.CALL: None}
         self.volume = 0.8
+        # 再生開始前 (と音切れ後の再開前) にためる量。逐次生成で生成速度が再生速度に近いときは増やす
+        self.preroll_samples = PREROLL_SAMPLES
         self.stream_mode: OutputMode | None = None
         self.channels = 1
         self._stream: Stream | None = None
@@ -495,7 +500,7 @@ class Player:
                 self.dac_time_available = False
         with self._lock:
             ring = self._ring
-            if self._prerolling and (ring.size >= PREROLL_SAMPLES or (ring.size and self._ended_upto > self._read_total)):
+            if self._prerolling and (ring.size >= self.preroll_samples or (ring.size and self._ended_upto > self._read_total)):
                 self._prerolling = False
             if self._prerolling:
                 n = 0
