@@ -9,6 +9,12 @@ __pycache__/
 *.wav
 *.flac
 *.mp3
+*.mp4
+*.m4a
+*.mov
+*.aac
+*.ogg
+*.webm
 *.token
 token*.txt
 transcript*.txt
