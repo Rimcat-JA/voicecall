@@ -1,0 +1,40 @@
+annotated-types==0.8.0
+    # via pydantic
+cffi==2.1.1
+    # via sounddevice
+numpy==2.5.5
+    # via -r client.in
+pycparser==3.12
+    # via cffi
+pydantic==2.14.4
+    # via -r client.in
+pydantic-core==2.50.5
+    # via pydantic
+pyside6==6.12.1
+    # via -r client.in
+pyside6-addons==6.12.1
+    # via
+    #   pyside6
+    #   pyside6-webengine
+pyside6-essentials==6.12.1
+    # via
+    #   pyside6
+    #   pyside6-addons
+    #   pyside6-pdf
+pyside6-pdf==6.12.1.140
+    # via pyside6
+pyside6-webengine==6.12.1.140
+    # via pyside6
+shiboken6==6.12.1
+    # via pyside6-essentials
+sounddevice==0.5.6
+    # via -r client.in
+typing-extensions==4.16.0
+    # via
+    #   pydantic
+    #   pydantic-core
+    #   typing-inspection
+typing-inspection==0.4.5
+    # via pydantic
+websockets==17.4
+    # via -r client.in

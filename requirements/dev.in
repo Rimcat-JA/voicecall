@@ -1,0 +1,5 @@
+# テスト用 (クライアントとサーバー fake の両方を 1 つの環境に入れる)
+-r client.in
+-r server.in
+pytest>=8
+httpx>=0.27

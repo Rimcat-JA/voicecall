@@ -1,0 +1,3 @@
+# Qwen3-TTS を使う推論サーバー。torch / torchaudio は GPU に合わせて先に別途入れる (README 参照)
+-r server.in
+qwen-tts==0.1.1

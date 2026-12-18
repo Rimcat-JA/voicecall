@@ -1,0 +1,17 @@
+# 仮想環境・キャッシュ
+.venv*/
+venv*/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# 本人の録音・書き起こし・生成音声・トークン・ベンチ結果を Git に残さない
+*.wav
+*.flac
+*.mp3
+*.token
+token*.txt
+transcript*.txt
+bench*.json
+*.log
+config.json

@@ -1,0 +1,11 @@
+[project]
+name = "voicecall"
+version = "0.1.0"
+description = "自分の声で話せるテキスト通話アプリ (個人利用)"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
