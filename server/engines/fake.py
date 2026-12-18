@@ -43,6 +43,7 @@ class FakeEngine(Engine):
         self.gate: threading.Event | None = None  # セットされるまで合成を止める (停止競合試験用)
         self.calls = 0
         self.closed = False
+        self.stream_delay_s = 0.0  # 逐次生成の区切りごとの擬似遅延
 
     def test_prompt(self) -> Any:
         return _FakePrompt("test")
@@ -66,6 +67,21 @@ class FakeEngine(Engine):
         if fault == "nan" and n:
             wav[n // 2] = np.nan
         return wav, FAKE_RATE
+
+    def synthesize_stream(self, prompt, text, on_chunk, should_stop) -> None:
+        """逐次生成を模擬する: 0.32 秒分ずつ (Qwen の 4 フレーム相当) 正弦波を渡す。
+
+        stream_delay_s を設定すると区切りごとに待ち、生成中の停止を試験できる。
+        出力をつなげると synthesize() と同じ波形になる。
+        """
+        wav, sr = self.synthesize(prompt, text)
+        step = int(sr * 0.32)
+        for off in range(0, len(wav), step):
+            if should_stop():
+                return
+            if self.stream_delay_s:
+                time.sleep(self.stream_delay_s)
+            on_chunk(wav[off : off + step], sr)
 
     def _maybe_fail(self) -> str | None:
         fault, self.fail_with = self.fail_with, None

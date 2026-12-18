@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -28,6 +28,23 @@ class Engine(ABC):
     @abstractmethod
     def synthesize(self, prompt: Any, text: str) -> tuple[np.ndarray, int]:
         """1 区間を合成し (波形, サンプリング周波数) を返す。周波数は固定と仮定しない。"""
+
+    def synthesize_stream(
+        self,
+        prompt: Any,
+        text: str,
+        on_chunk: Callable[[np.ndarray, int], None],
+        should_stop: Callable[[], bool],
+    ) -> None:
+        """1 区間を合成し、できた部分から on_chunk(波形, 周波数) で渡す (ワーカースレッドで呼ばれる)。
+
+        should_stop() が True になったら、できるだけ早く戻る。既定は全体を合成してから 1 回で渡す。
+        """
+        if should_stop():
+            return
+        wav, sr = self.synthesize(prompt, text)
+        if not should_stop():
+            on_chunk(wav, sr)
 
     def close(self) -> None:
         pass

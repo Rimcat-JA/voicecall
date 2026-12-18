@@ -76,3 +76,42 @@ def test_twenty_in_a_row(engine, prompt):
         times.append(time.monotonic() - t0)
         assert np.all(np.isfinite(np.asarray(wav, dtype=np.float32)))
     print(f"20 runs: median {np.median(times):.2f}s max {max(times):.2f}s vram_peak={engine.peak_vram_mb()}")
+
+
+def test_streaming_first_chunk(engine, prompt):
+    """逐次生成: 最初の区切りが届くまでの時間と、つなげた音声の長さを確かめる。"""
+    for text in ["明日は大学があるよ。", "ちょっと待って、今調べてみるね。", "午後3時に川崎駅で会おう。"]:
+        chunks = []
+        t0 = time.monotonic()
+        engine.synthesize_stream(prompt, text, lambda w, sr: chunks.append((time.monotonic() - t0, len(w), sr)),
+                                 lambda: False)
+        total = time.monotonic() - t0
+        assert chunks, "音声が 1 つも届かない"
+        sr = chunks[0][2]
+        audio = sum(n for _, n, _ in chunks) / sr
+        # 各区切りが届いた時点で、それまでに出した音声の再生が追いつかれていないか (先頭到着から再生した場合)
+        played = 0.0
+        lag = 0.0
+        for t, n, _ in chunks:
+            lag = max(lag, (t - chunks[0][0]) - played)
+            played += n / sr
+        print(f"\n[{text}] first chunk {chunks[0][0]*1000:.0f} ms, chunks {len(chunks)}, audio {audio:.2f}s, "
+              f"total {total:.2f}s, rtf {total / audio:.2f}, worst starvation {max(0.0, lag)*1000:.0f} ms")
+        assert chunks[0][0] < total
+
+
+def test_streaming_cancel_is_fast(engine, prompt):
+    stop = {"at": None}
+    got = []
+
+    def on_chunk(w, sr):
+        got.append(len(w))
+        if stop["at"] is None:
+            stop["at"] = time.monotonic()
+
+    t0 = time.monotonic()
+    engine.synthesize_stream(prompt, "これは途中で止めるための、少し長めの文章です。最後まで読みません。", on_chunk,
+                             lambda: stop["at"] is not None)
+    dt = time.monotonic() - stop["at"]
+    print(f"\nstop after first chunk: returned in {dt*1000:.0f} ms (total {time.monotonic()-t0:.2f}s)")
+    assert len(got) == 1 and dt < 0.5

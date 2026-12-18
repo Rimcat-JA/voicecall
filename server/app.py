@@ -21,7 +21,7 @@ from typing import Any, Iterable
 from fastapi import FastAPI, WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from server.audioproc import NonFiniteAudio, to_pcm16_48k
+from server.audioproc import FrameChunker, NonFiniteAudio, StreamingResampler, float_to_pcm16
 from server.engines.base import Engine, is_oom
 from server.worker import Worker
 from shared.protocol import (
@@ -223,39 +223,71 @@ class Session:
         self.job_id = m.id
         self.job = asyncio.create_task(self._run_speak(m.id, prompt, m.text))
 
+    async def _send_frames(self, jid: str, payloads: list[bytes], st: dict) -> None:
+        for payload in payloads:
+            if jid in self.cancelled:
+                return
+            await self.send_frame(encode_frame(jid, st["frames"], payload), jid)
+            if st["first_ms"] is None:
+                st["first_ms"] = (time.monotonic() - st["t0"]) * 1000
+            st["frames"] += 1
+            st["samples"] += len(payload) // 2
+
     async def _run_speak(self, jid: str, prompt: Any, text: str) -> None:
-        t0 = time.monotonic()
+        """区間ごとに逐次合成し、できた部分から 48 kHz の PCM フレームにして送る。
+
+        エンジンはワーカースレッドで synthesize_stream を実行し、on_chunk で波形の断片を渡す。
+        断片はイベントループのキューに移し、ここで変換・送信する。停止は should_stop で
+        エンジンに伝わり、フレーム生成の合間に中断される。
+        """
+        st = {"t0": time.monotonic(), "frames": 0, "samples": 0, "first_ms": None}
         segments = split_text(text)
         n_chars = len(text)
         del text
-        frames = 0
-        samples = 0
         gen_s = 0.0
-        first_ms = None
         code: ErrorCode | None = None
+        loop = asyncio.get_running_loop()
+        chunker = FrameChunker(MAX_PAYLOAD_BYTES)
+        done = object()
+
+        def should_stop() -> bool:
+            return jid in self.cancelled or self.closed
+
         self.engine.reset_peak_vram()
         try:
             self.send_ordered(Start(id=jid), jid)
             for seg in segments:
                 if jid in self.cancelled:
                     break
+                q: asyncio.Queue = asyncio.Queue()
+
+                def on_chunk(wav, sr, q=q) -> None:  # ワーカースレッドから呼ばれる
+                    loop.call_soon_threadsafe(q.put_nowait, (wav, int(sr)))
+
                 g0 = time.monotonic()
-                wav, sr = await self.worker.synthesize(prompt, seg)
-                gen_s += time.monotonic() - g0
-                if jid in self.cancelled:
-                    break  # 推論中に停止された: 結果を捨てる
-                pcm = to_pcm16_48k(wav, sr)
-                del wav
-                samples += len(pcm) // 2
-                for off in range(0, len(pcm), MAX_PAYLOAD_BYTES):
-                    if jid in self.cancelled:
+                fut = asyncio.ensure_future(self.worker.run(self.engine.synthesize_stream, prompt, seg, on_chunk, should_stop))
+                fut.add_done_callback(lambda _f, q=q: q.put_nowait(done))
+                resampler: StreamingResampler | None = None
+                while True:
+                    item = await q.get()
+                    if item is done:
                         break
-                    await self.send_frame(encode_frame(jid, frames, pcm[off : off + MAX_PAYLOAD_BYTES]), jid)
-                    if first_ms is None:
-                        first_ms = (time.monotonic() - t0) * 1000
-                    frames += 1
+                    if jid in self.cancelled:
+                        continue  # 停止後に届いた断片は捨てる
+                    wav, sr = item
+                    if resampler is None:
+                        resampler = StreamingResampler(sr)
+                    elif sr != resampler.sr_in:
+                        raise ValueError("sample rate changed within a segment")
+                    pcm = float_to_pcm16(resampler.process(wav))
+                    await self._send_frames(jid, chunker.push(pcm), st)
+                await fut  # エンジンの例外はここで受け取る
+                gen_s += time.monotonic() - g0
+                if resampler is not None and jid not in self.cancelled:
+                    await self._send_frames(jid, chunker.push(float_to_pcm16(resampler.flush())), st)
             if jid not in self.cancelled:
-                self.send_ordered(End(id=jid, frames=frames), jid)
+                await self._send_frames(jid, chunker.flush(), st)  # 短いフレームは発話の最後だけ
+                self.send_ordered(End(id=jid, frames=st["frames"]), jid)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -268,12 +300,13 @@ class Session:
             self.job_id = None
             if was_cancelled and not self.closed:
                 self.send_now(Cancelled(id=jid))  # GPU が空いた時点で返す
-            audio_s = samples / 48000
+            audio_s = st["samples"] / 48000
             vram = self.engine.peak_vram_mb()
+            first_ms = st["first_ms"]
             log.info(
                 "speak id=%s chars=%d segments=%d frames=%d first_frame_ms=%s gen_s=%.3f audio_s=%.3f rtf=%s "
                 "vram_peak_mb=%s result=%s",
-                jid, n_chars, len(segments), frames,
+                jid, n_chars, len(segments), st["frames"],
                 f"{first_ms:.0f}" if first_ms is not None else "-",
                 gen_s, audio_s, f"{gen_s / audio_s:.3f}" if audio_s else "-",
                 f"{vram:.0f}" if vram is not None else "-",
