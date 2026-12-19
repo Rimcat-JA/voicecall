@@ -18,10 +18,19 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, Iterable
 
+import numpy as np
 from fastapi import FastAPI, WebSocket
 from starlette.websockets import WebSocketDisconnect
 
-from server.audioproc import FrameChunker, NonFiniteAudio, StreamingResampler, float_to_pcm16
+from server.audioproc import (
+    TAIL_END_MS,
+    TAIL_GAP_MS,
+    FrameChunker,
+    NonFiniteAudio,
+    StreamingResampler,
+    TailShaper,
+    float_to_pcm16,
+)
 from server.engines.base import Engine, is_oom
 from server.worker import Worker
 from shared.protocol import (
@@ -45,7 +54,7 @@ from shared.protocol import (
     encode_frame,
     new_id,
 )
-from shared.segment import split_text
+from shared.segment import ends_sentence, split_text
 from shared.wavcheck import InvalidWav, check_transcript, check_wav_bytes
 
 log = logging.getLogger("voicecall.server")
@@ -240,7 +249,7 @@ class Session:
         断片はイベントループのキューに移し、ここで変換・送信する。停止は should_stop で
         エンジンに伝わり、フレーム生成の合間に中断される。
         """
-        st = {"t0": time.monotonic(), "frames": 0, "samples": 0, "first_ms": None}
+        st = {"t0": time.monotonic(), "frames": 0, "samples": 0, "tail": 0, "first_ms": None}
         segments = split_text(text)
         n_chars = len(text)
         del text
@@ -256,7 +265,7 @@ class Session:
         self.engine.reset_peak_vram()
         try:
             self.send_ordered(Start(id=jid), jid)
-            for seg in segments:
+            for i, seg in enumerate(segments):
                 if jid in self.cancelled:
                     break
                 q: asyncio.Queue = asyncio.Queue()
@@ -268,6 +277,7 @@ class Session:
                 fut = asyncio.ensure_future(self.worker.run(self.engine.synthesize_stream, prompt, seg, on_chunk, should_stop))
                 fut.add_done_callback(lambda _f, q=q: q.put_nowait(done))
                 resampler: StreamingResampler | None = None
+                shaper = TailShaper() if self.engine.shape_tail else None
                 while True:
                     item = await q.get()
                     if item is done:
@@ -279,12 +289,25 @@ class Session:
                         resampler = StreamingResampler(sr)
                     elif sr != resampler.sr_in:
                         raise ValueError("sample rate changed within a segment")
-                    pcm = float_to_pcm16(resampler.process(wav))
-                    await self._send_frames(jid, chunker.push(pcm), st)
+                    x = resampler.process(wav)
+                    if shaper is not None:
+                        x = shaper.process(x)
+                    await self._send_frames(jid, chunker.push(float_to_pcm16(x)), st)
                 await fut  # エンジンの例外はここで受け取る
                 gen_s += time.monotonic() - g0
                 if resampler is not None and jid not in self.cancelled:
-                    await self._send_frames(jid, chunker.push(float_to_pcm16(resampler.flush())), st)
+                    x = resampler.flush()
+                    if shaper is not None:
+                        x = shaper.process(x)
+                        last = i == len(segments) - 1
+                        if last or ends_sentence(seg):
+                            tail_ms = TAIL_END_MS if last else TAIL_GAP_MS
+                            end = shaper.finish(tail_ms)
+                            st["tail"] += 48 * tail_ms if len(end) else 0
+                        else:
+                            end = shaper.release()  # 長い文を途中で区切った所は加工しない
+                        x = np.concatenate([x, end])
+                    await self._send_frames(jid, chunker.push(float_to_pcm16(x)), st)
             if jid not in self.cancelled:
                 await self._send_frames(jid, chunker.flush(), st)  # 短いフレームは発話の最後だけ
                 self.send_ordered(End(id=jid, frames=st["frames"]), jid)
@@ -300,7 +323,7 @@ class Session:
             self.job_id = None
             if was_cancelled and not self.closed:
                 self.send_now(Cancelled(id=jid))  # GPU が空いた時点で返す
-            audio_s = st["samples"] / 48000
+            audio_s = max(0, st["samples"] - st["tail"]) / 48000  # 足した部屋の音は rtf に含めない
             vram = self.engine.peak_vram_mb()
             first_ms = st["first_ms"]
             log.info(

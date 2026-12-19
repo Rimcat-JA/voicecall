@@ -5,7 +5,7 @@ from __future__ import annotations
 from math import gcd
 
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import lfilter, resample_poly
 
 from shared.protocol import SAMPLE_RATE
 
@@ -108,6 +108,57 @@ class StreamingResampler:
 def float_to_pcm16(x: np.ndarray) -> bytes:
     y = np.clip(x, -1.0, 1.0)
     return (y * 32767.0).round().astype("<i2").tobytes()
+
+
+TAIL_FADE_MS = 40  # 語尾のフェード。この長さだけ出力を保留するため、長くすると音切れの余裕が減る
+TAIL_END_MS = 350  # 発話の最後に足す部屋の音
+TAIL_GAP_MS = 120  # 発話の途中の文末に足す部屋の音
+TAIL_NOISE_DB = -55.0  # 参照音声の無音部 (実測 約 -48 dBFS) より少し小さくする
+
+
+class TailShaper:
+    """語尾がぱっと切れて聞こえるのを和らげる (48 kHz の float 波形用)。
+
+    モデルの出力は、音が消えきらないうちに終わるか、数十 ms で完全な無音に落ちる。
+    末尾をフェードさせ、重ねて小さな雑音 (部屋の音) を入れ、それも徐々に消す。
+    末尾がどこかは終わるまで分からないので、常に TAIL_FADE_MS 分だけ出力を保留する。
+    """
+
+    def __init__(self, sr: int = SAMPLE_RATE, rng: np.random.Generator | None = None):
+        self.sr = sr
+        self._n_hold = sr * TAIL_FADE_MS // 1000
+        self._held = np.zeros(0, dtype=np.float32)
+        self._rng = rng or np.random.default_rng()
+
+    def process(self, x: np.ndarray) -> np.ndarray:
+        data = np.concatenate([self._held, x])
+        n = max(0, len(data) - self._n_hold)
+        self._held = data[n:]
+        return data[:n]
+
+    def release(self) -> np.ndarray:
+        """文の途中で区切った区間の終わり: 加工せずに残りを出す。"""
+        out, self._held = self._held, np.zeros(0, dtype=np.float32)
+        return out
+
+    def finish(self, tail_ms: int) -> np.ndarray:
+        """文の終わり: 残りをフェードさせ、tail_ms 分の部屋の音を続ける。"""
+        voice = self.release()
+        if not len(voice):
+            return voice
+        n_tail = self.sr * tail_ms // 1000
+        up = 0.5 - 0.5 * np.cos(np.pi * np.arange(1, len(voice) + 1) / len(voice))
+        down = 0.5 + 0.5 * np.cos(np.pi * np.arange(1, n_tail + 1) / n_tail)
+        noise = self._room_tone(len(voice) + n_tail) * np.concatenate([up, down])
+        noise[: len(voice)] += voice * (1.0 - up)
+        return noise.astype(np.float32)
+
+    def _room_tone(self, n: int) -> np.ndarray:
+        # 白色雑音は「サー」と目立つので、約 600 Hz より上を弱めて部屋の音に近づける
+        a = float(np.exp(-2 * np.pi * 600 / self.sr))
+        warm = self.sr // 50
+        y = lfilter([1 - a], [1, -a], self._rng.standard_normal(n + warm))[warm:]
+        return y * (10 ** (TAIL_NOISE_DB / 20) / (float(np.sqrt(np.mean(y**2))) + 1e-12))
 
 
 class FrameChunker:

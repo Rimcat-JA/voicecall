@@ -20,6 +20,8 @@ class Engine(ABC):
     model_id: str = ""
     #: True のエンジンだけが hello 直後にテスト専用 voice を提供する (fake のみ)
     provides_test_voice: bool = False
+    #: True なら語尾にフェードと部屋の音を付ける (音声モデル用。fake は波形をそのまま検証するため付けない)
+    shape_tail: bool = False
 
     @abstractmethod
     def prepare(self, samples: np.ndarray, sample_rate: int, transcript: str) -> Any:

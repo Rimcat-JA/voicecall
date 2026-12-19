@@ -12,7 +12,14 @@ from scipy.signal import resample_poly
 from starlette.testclient import TestClient
 
 from server.app import create_app
-from server.audioproc import FrameChunker, StreamingResampler, to_pcm16_48k
+from server.audioproc import (
+    TAIL_END_MS,
+    TAIL_GAP_MS,
+    FrameChunker,
+    StreamingResampler,
+    TailShaper,
+    to_pcm16_48k,
+)
 from server.engines.fake import FakeEngine, expected_output_samples
 from shared import protocol as P
 from shared.segment import split_text
@@ -118,3 +125,39 @@ def test_cancel_during_streaming_generation(client, token, engine):
         assert P.decode_control(msg["text"]) == P.Cancelled(id=uid)
     assert dt < 0.6, f"生成中の停止が遅い ({dt:.2f}s)"
     assert engine.calls == 1
+
+
+def _db(x):
+    return 20 * np.log10(np.sqrt(np.mean(np.square(x))) + 1e-9)
+
+
+def test_tail_shaper_fades_into_room_tone():
+    x = (0.1 * np.sin(2 * np.pi * 200 * np.arange(48000) / 48000)).astype(np.float32)  # 途中で切れる声
+    sh = TailShaper(rng=np.random.default_rng(0))
+    y = np.concatenate([sh.process(c) for c in np.split(x, [100, 1500, 30000])] + [sh.finish(TAIL_END_MS)])
+    assert len(y) == 48000 + 48 * TAIL_END_MS
+    hold = 48 * 40
+    assert np.array_equal(y[: 48000 - hold], x[:-hold])  # 語尾以外は変えない
+    assert -62 < _db(y[48000 : 48000 + 2400]) < -50  # 声の直後は無音ではなく部屋の音
+    assert abs(y[-1]) < 1e-4  # 最後は無音に落ち着く
+    assert np.max(np.abs(np.diff(y))) <= np.max(np.abs(np.diff(x))) * 1.2  # 段差を作らない
+
+
+def test_tail_shaper_release_and_short_input():
+    sh = TailShaper()
+    x = np.ones(10, dtype=np.float32)
+    assert len(sh.process(x)) == 0 and np.array_equal(sh.release(), x)
+    assert len(sh.finish(TAIL_END_MS)) == 0  # 音が無ければ何も足さない
+
+
+@pytest.mark.parametrize("text,gap", [("あ" * 40 + "。" + "い" * 30 + "。", TAIL_GAP_MS), ("あ" * 70, 0)])
+def test_tail_added_at_sentence_ends_only(client, token, engine, text, gap):
+    engine.shape_tail = True
+    segs = split_text(text)
+    assert len(segs) == 2
+    with connect(client, token) as ws:
+        vid = handshake(ws)
+        uid = nid()
+        ws.send_text(P.encode_control(P.Speak(id=uid, voice_id=vid, text=text)))
+        pcm, _ = recv_utterance(ws, uid)
+    assert len(pcm) // 2 == expected_output_samples(segs) + 48 * (gap + TAIL_END_MS)

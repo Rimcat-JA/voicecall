@@ -15,6 +15,12 @@ CLOSERS = set("」』）)】〕〉》\"'”’")
 SOFT_BREAK = set("、，,；;：: 　\t")
 
 
+def ends_sentence(segment: str) -> bool:
+    """区間が文末で終わるか (長い文を途中で区切った区間なら False)。"""
+    body = segment.rstrip("".join(CLOSERS) + " \t")
+    return body.endswith(tuple(SENTENCE_END) + (".",))
+
+
 def _split_sentences(text: str) -> list[str]:
     out: list[str] = []
     buf: list[str] = []

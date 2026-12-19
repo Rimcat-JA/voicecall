@@ -89,6 +89,7 @@ def pick_device_and_dtype(device: str | None, dtype: str | None):
 
 class QwenEngine(Engine):
     name = "qwen"
+    shape_tail = True
 
     def __init__(
         self,

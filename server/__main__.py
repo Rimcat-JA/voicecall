@@ -119,6 +119,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--stream-first", type=int, default=4, help="qwen: 最初に出すまでのフレーム数 (1 フレーム 80 ms)")
     p.add_argument("--stream-chunk", type=int, default=4, help="qwen: 以降に出すフレーム数ごとの区切り")
     p.add_argument("--stream-context", type=int, default=100, help="qwen: 区切って変換するときの左文脈フレーム数")
+    p.add_argument("--no-tail", action="store_true", help="語尾のフェードと部屋の音を付けない (比較用)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--token-file", default=None)
@@ -153,6 +154,8 @@ def main(argv: list[str] | None = None) -> None:
         if args.model:
             opts["model_id"] = args.model
     engine = create_engine(args.engine, **opts)
+    if args.no_tail:
+        engine.shape_tail = False
     app = create_app(engine, token, allowed_origins=args.allow_origin)
     logging.getLogger("voicecall.server").info("ready engine=%s model=%s", engine.name, engine.model_id)
     uvicorn.run(
